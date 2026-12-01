@@ -156,3 +156,55 @@ cd /opt/drupal/web
 ../vendor/bin/drush state:get system.maintenance_mode     # 清缓存后是不是 0
 
 
+
+
+
+
+
+
+
+
+
+
+flowchart LR
+    subgraph 入力メッセージ Input Message
+        F1[requestId]
+        F2[requestNo]
+    end
+
+    subgraph マッピング規則 where-fields
+        M1[requestId  --> request_id]
+        M2[requestNo  --> request_no]
+    end
+
+    subgraph PostgreSQL callback_info テーブル
+        C1[request_id]
+        C2[request_no]
+        C3[callback_url]
+        C4[callback_headers]
+    end
+
+    subgraph マッピング規則 select-columns
+        M3[callback_url  --> callbackUrl]
+        M4[callback_headers  --> callbackHeaders]
+    end
+
+    subgraph 出力メッセージ Output Message
+        O1[requestId]
+        O2[requestNo]
+        O3[callbackUrl]
+        O4[callbackHeaders]
+    end
+
+    %% where条件マッピング：入力フィールド → DB検索条件カラム
+    F1 --> M1 --> C1
+    F2 --> M2 --> C2
+
+    %% 取得カラム → 出力フィールド
+    C3 --> M3 --> O3
+    C4 --> M4 --> O4
+
+    %% 元の入力フィールドはそのまま出力へ伝搬
+    F1 -.そのまま引き継ぐ.-> O1
+    F2 -.そのまま引き継ぐ.-> O2
+
