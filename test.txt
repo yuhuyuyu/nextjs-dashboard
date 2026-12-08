@@ -208,3 +208,53 @@ flowchart LR
     F1 -.そのまま引き継ぐ.-> O1
     F2 -.そのまま引き継ぐ.-> O2
 
+
+
+
+INSERT INTO jslim_analysis_query_param_table
+SELECT
+  t.`type`,
+  CAST(
+    ROW(t.`filter`, t.`sort`, t.`page`)
+    AS ROW<
+      f0 ROW<q0 STRING, q1 STRING, q2 STRING, q3 STRING>,
+      f1 STRING,
+      f2 ROW<p0 STRING>
+    >
+  ) AS `requestParam`
+FROM (
+  SELECT
+    `type`,
+    CAST(
+      ROW(s.`query`, CONCAT(s.`from`, '+00:00'), CONCAT(s.`to`, '+00:00'), 'Vio')
+      AS ROW<q0 STRING, q1 STRING, q2 STRING, q3 STRING>
+    ) AS `filter`,
+    'timestamp' AS `sort`,
+    CAST(ROW('50') AS ROW<p0 STRING>) AS `page`
+  FROM (
+    SELECT
+      `type`,
+      REPLACE(
+        'host:(${analysis-datadog-query-host}) pod_name:@pod_name) requestId',
+        '@pod_name',
+        CASE `type`
+          WHEN 'analysis-tdo-jslim-blob'   THEN 'log-src-jslim-order-blob-source-log-*'
+          WHEN 'analysis-tdo-jslim-rest'   THEN 'httprequest-jslim-api-result-jslim-api-*'
+          WHEN 'analysis-tdo-facade-blob'  THEN 'log-src-al2-api-result-blob-source-log-*'
+          WHEN 'analysis-tdo-task'         THEN 'jslim-order-dissassembly-*'
+          WHEN 'analysis-rdt-jslim-blob'   THEN 'log-src-jslim-order-rdt-blob-source-log-*'
+          WHEN 'analysis-rdt-jslim-rest'   THEN 'httprequest-jslim-api-rdt-result-jslim-api-*'
+          WHEN 'analysis-rdt-facade-blob'  THEN 'log-src-al2-api-result-rdt-blob-source-log-*'
+          WHEN 'analysis-rdt-task'         THEN 'jslim-order-rdt-dissassembly-*'
+          WHEN 'analysis-rdl-jslim-blob'   THEN 'log-src-jslim-order-rdl-blob-source-log-*'
+          WHEN 'analysis-rdl-jslim-rest'   THEN 'httprequest-jslim-api-rdl-result-jslim-api-*'
+          WHEN 'analysis-rdl-facade-blob'  THEN 'log-src-al2-api-result-rdl-blob-source-log-*'
+          WHEN 'analysis-rdl-task'         THEN 'jslim-order-rdl-dissassembly-*'
+        END
+      ) AS `query`,
+      `from`,
+      `to`
+    FROM jslim_analysis_start_event_splitter_table
+  ) s
+) t;
+
