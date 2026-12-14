@@ -1,1 +1,55 @@
-
+INSERT INTO jslim_analysis_merge_http_result_table (payload, response)
+SELECT
+    -- 组装 payload 结构，顺序与目标表一致：type → requestParam
+    ROW(q.type, q.requestParam) AS payload,
+    -- 组装完整 response 结构，顺序：data → meta
+    ROW(
+        -- 将展开的数组合并回 ARRAY<ROW> 类型
+        COLLECT(
+            ROW(
+                -- 组装 attributes 嵌套 ROW
+                ROW(
+                    jt.host,
+                    jt.message,
+                    jt.service,
+                    jt.`timestamp`
+                ),
+                jt.id,
+                jt.type
+            )
+        ),
+        -- 组装 meta 嵌套 ROW
+        ROW(
+            ROW(JSON_VALUE(r.resp_body, '$.meta.page.after')),
+            JSON_VALUE(r.resp_body, '$.meta.request_id'),
+            JSON_VALUE(r.resp_body, '$.meta.status')
+        )
+    ) AS response
+FROM jslim_analysis_query_param_table q
+INNER JOIN jslim_analysis_http_response_table r
+    ON q.record_topic = r.input_topic
+    AND q.record_part = r.input_part
+    AND CAST(q.record_offset AS BIGINT) = r.input_offset
+    AND r.resp_ts BETWEEN q.ts - INTERVAL '1' MINUTE AND q.ts + INTERVAL '1' MINUTE
+-- 用 JSON_TABLE 展开 resp_body 里的 data 数组
+LEFT JOIN JSON_TABLE(
+    r.resp_body,
+    '$.data[*]'
+    COLUMNS (
+        host STRING PATH '$.attributes.host',
+        message STRING PATH '$.attributes.message',
+        service STRING PATH '$.attributes.service',
+        `timestamp` STRING PATH '$.attributes.timestamp',
+        id STRING PATH '$.id',
+        type STRING PATH '$.type'
+    )
+) AS jt ON TRUE
+-- 按 Kafka 消息唯一键分组，聚合回单条记录
+GROUP BY
+    q.record_topic,
+    q.record_part,
+    q.record_offset,
+    q.type,
+    q.requestParam,
+    r.resp_body,
+    r.resp_ts;
