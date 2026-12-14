@@ -1,1 +1,56 @@
+INSERT INTO jslim_analysis_merge_http_result_table (payload, response)
+SELECT
+    -- 组装 payload，同一分组下值唯一，用 ANY_VALUE 规避复杂类型分组限制
+    ROW(
+        ANY_VALUE(q.type),
+        ANY_VALUE(q.requestParam)
+    ) AS payload,
+    -- 组装完整 response 嵌套结构
+    ROW(
+        -- 将展开的数组合并回 ARRAY<ROW> 类型
+        COLLECT(
+            ROW(
+                ROW(
+                    jt.host,
+                    jt.message,
+                    jt.service,
+                    jt.`timestamp`
+                ),
+                jt.id,
+                jt.`type`
+            )
+        ),
+        -- 组装 meta 嵌套 ROW
+        ROW(
+            ROW(JSON_VALUE(ANY_VALUE(r.resp_body), '$.meta.page.after')),
+            JSON_VALUE(ANY_VALUE(r.resp_body), '$.meta.request_id'),
+            JSON_VALUE(ANY_VALUE(r.resp_body), '$.meta.status')
+        )
+    ) AS response
+FROM jslim_analysis_query_param_table q
+INNER JOIN jslim_analysis_http_response_table r
+    ON q.record_topic = r.input_topic
+    AND q.record_part = r.input_part
+    AND CAST(q.record_offset AS BIGINT) = r.input_offset
+    AND r.resp_ts BETWEEN q.ts - INTERVAL '1' MINUTE AND q.ts + INTERVAL '1' MINUTE
+-- 修正：表函数必须用 LATERAL TABLE() 包裹
+LEFT JOIN LATERAL TABLE(
+    JSON_TABLE(
+        r.resp_body,
+        '$.data[*]'
+        COLUMNS (
+            host STRING PATH '$.attributes.host',
+            message STRING PATH '$.attributes.message',
+            service STRING PATH '$.attributes.service',
+            `timestamp` STRING PATH '$.attributes.timestamp',
+            id STRING PATH '$.id',
+            `type` STRING PATH '$.type'
+        )
+    )
+) AS jt ON TRUE
+-- 修正：仅用原子类型的唯一主键分组
+GROUP BY
+    q.record_topic,
+    q.record_part,
+    q.record_offset;
 
