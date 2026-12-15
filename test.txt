@@ -1,1 +1,213 @@
 
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="
+         http://maven.apache.org/POM/4.0.0
+         https://maven.apache.org/xsd/maven-4.0.0.xsd">
+
+    <modelVersion>4.0.0</modelVersion>
+
+    <groupId>com.example.flink</groupId>
+    <artifactId>script-udf</artifactId>
+    <version>1.0.0</version>
+
+    <properties>
+        <maven.compiler.release>17</maven.compiler.release>
+        <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
+
+        <flink.version>1.19.1</flink.version>
+        <graaljs.version>24.2.1</graaljs.version>
+    </properties>
+
+    <dependencies>
+
+        <!-- Flink API: provided by Flink runtime -->
+        <dependency>
+            <groupId>org.apache.flink</groupId>
+            <artifactId>flink-table-common</artifactId>
+            <version>${flink.version}</version>
+            <scope>provided</scope>
+        </dependency>
+
+        <!-- GraalVM Polyglot API -->
+        <dependency>
+            <groupId>org.graalvm.polyglot</groupId>
+            <artifactId>polyglot</artifactId>
+            <version>${graaljs.version}</version>
+        </dependency>
+
+        <!-- GraalJS Community Runtime -->
+        <dependency>
+            <groupId>org.graalvm.polyglot</groupId>
+            <artifactId>js-community</artifactId>
+            <version>${graaljs.version}</version>
+            <type>pom</type>
+        </dependency>
+
+    </dependencies>
+
+    <build>
+        <plugins>
+
+            <!-- Java compilation -->
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-compiler-plugin</artifactId>
+                <version>3.13.0</version>
+                <configuration>
+                    <release>17</release>
+                </configuration>
+            </plugin>
+
+            <!-- Build Fat JAR -->
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-shade-plugin</artifactId>
+                <version>3.6.0</version>
+
+                <executions>
+                    <execution>
+                        <phase>package</phase>
+                        <goals>
+                            <goal>shade</goal>
+                        </goals>
+
+                        <configuration>
+                            <createDependencyReducedPom>
+                                false
+                            </createDependencyReducedPom>
+
+                            <minimizeJar>false</minimizeJar>
+
+                            <transformers>
+                                <transformer implementation=
+                                  "org.apache.maven.plugins.shade.resource.ServicesResourceTransformer"/>
+                            </transformers>
+
+                        </configuration>
+                    </execution>
+                </executions>
+            </plugin>
+
+        </plugins>
+    </build>
+
+</project>
+
+
+
+
+
+
+
+
+package com.example.flink.udf;
+
+import org.apache.flink.table.functions.FunctionContext;
+import org.apache.flink.table.functions.ScalarFunction;
+
+import org.graalvm.polyglot.Context;
+import org.graalvm.polyglot.Engine;
+import org.graalvm.polyglot.HostAccess;
+import org.graalvm.polyglot.IOAccess;
+import org.graalvm.polyglot.Source;
+import org.graalvm.polyglot.Value;
+
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentMap;
+
+public class ScriptProcessFunction extends ScalarFunction {
+
+    private transient Engine engine;
+
+    private transient ConcurrentMap<String, Source> sourceCache;
+
+    @Override
+    public void open(FunctionContext context) throws Exception {
+
+        engine = Engine.newBuilder().build();
+
+        sourceCache = new ConcurrentHashMap<>();
+    }
+
+    @Override
+    public void close() throws Exception {
+
+        if (engine != null) {
+            engine.close();
+        }
+
+    }
+
+    public String eval(String message, String script) {
+
+        if (message == null || script == null) {
+            return null;
+        }
+
+        try {
+
+            Source source = sourceCache.computeIfAbsent(
+                script,
+                this::buildSource
+            );
+
+            // Create an isolated JS context for each invocation.
+            try (Context context = Context.newBuilder("js")
+                    .engine(engine)
+                    .allowHostAccess(HostAccess.NONE)
+                    .allowHostClassLookup(name -> false)
+                    .allowIO(IOAccess.NONE)
+                    .allowCreateThread(false)
+                    .build()) {
+
+                // Execute JS function.
+                Value function = context.eval(source);
+
+                // Pass message as function argument.
+                Value result = function.execute(message);
+
+                // Convert result to JSON string.
+                Value jsonResult = context.eval(
+                    "js",
+                    "JSON.stringify"
+                ).execute(result);
+
+                if (!jsonResult.isString()) {
+                    throw new RuntimeException(
+                        "JavaScript returned a value that cannot be serialized as JSON"
+                    );
+                }
+
+                return jsonResult.asString();
+            }
+
+        } catch (Exception e) {
+
+            throw new RuntimeException(
+                "Script processing failed: " + e.getMessage(),
+                e
+            );
+
+        }
+    }
+
+    private Source buildSource(String script) {
+
+        String wrappedScript = """
+            (function(message) {
+                'use strict';
+
+                %s
+
+            })
+            """.formatted(script);
+
+        return Source.newBuilder(
+                "js",
+                wrappedScript,
+                "flink-script.js"
+            ).buildLiteral();
+    }
+}
